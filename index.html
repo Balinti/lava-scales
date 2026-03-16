@@ -1,0 +1,1231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Ember Split — Color Sort Reflex Game</title>
+<meta name="description" content="Tap to flip your deflector and sort falling rocks by color before the lava rises. How long can you hold back the heat?">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta property="og:title" content="Ember Split — Color Sort Reflex Game">
+<meta property="og:description" content="Tap to flip your deflector and sort falling rocks by color before the lava rises. How long can you hold back the heat?">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://balinti.github.io/lava-scales/">
+<meta property="og:image" content="https://balinti.github.io/lava-scales/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Ember Split — Color Sort Reflex Game">
+<meta name="twitter:description" content="Tap to flip your deflector and sort falling rocks by color before the lava rises. How long can you hold back the heat?">
+<meta name="twitter:image" content="https://balinti.github.io/lava-scales/preview.png">
+<meta name="theme-color" content="#1a0a00">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "VideoGame",
+  "name": "Ember Split",
+  "description": "Tap to flip your deflector and sort falling rocks by color before the lava rises.",
+  "genre": "Hyper-Casual",
+  "url": "https://balinti.github.io/lava-scales/",
+  "applicationCategory": "Game",
+  "operatingSystem": "Any",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:100%;height:100%;background:#0d0500;display:flex;align-items:center;justify-content:center;overflow:hidden;font-family:'Segoe UI',sans-serif}
+  #wrap{position:relative;width:100%;max-width:420px;height:100%;max-height:750px}
+  canvas{display:block;width:100%;height:100%;touch-action:none}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('wrap');
+
+// ── High-DPI setup ──────────────────────────────────────────────
+let W, H, DPR;
+function resize() {
+  const r = wrap.getBoundingClientRect();
+  W = r.width; H = r.height;
+  DPR = window.devicePixelRatio || 1;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Persistent storage ──────────────────────────────────────────
+const LS = {
+  get: k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+let bestScore = LS.get('es_best') || 0;
+let bestCombo = LS.get('es_bestcombo') || 0;
+
+// ── Challenge param ─────────────────────────────────────────────
+const urlParams = new URLSearchParams(location.search);
+const challengeScore = parseInt(urlParams.get('challenge')) || 0;
+
+// ── Colors ──────────────────────────────────────────────────────
+const RED_COLOR = '#ff3a00';
+const CYAN_COLOR = '#00e5ff';
+const GOLD_COLOR = '#ffd700';
+
+// ── Particle pool ───────────────────────────────────────────────
+const particles = [];
+function spawnParticles(x, y, color, count, options = {}) {
+  for (let i = 0; i < count; i++) {
+    const angle = options.upward
+      ? (-Math.PI / 2) + (Math.random() - 0.5) * (options.spread || 1.2)
+      : Math.random() * Math.PI * 2;
+    const spd = options.speed || (2 + Math.random() * 4);
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd,
+      color,
+      alpha: 1,
+      size: options.size || (2 + Math.random() * 3),
+      life: options.life || (0.6 + Math.random() * 0.4),
+      maxLife: options.life || (0.6 + Math.random() * 0.4),
+      gravity: options.gravity !== undefined ? options.gravity : 0.15,
+      trail: options.trail || false
+    });
+  }
+}
+
+function updateParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += p.gravity;
+    p.life -= dt;
+    p.alpha = Math.max(0, p.life / p.maxLife);
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.save();
+    ctx.globalAlpha = p.alpha;
+    ctx.fillStyle = p.color;
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * p.alpha + 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// ── Floating score texts ─────────────────────────────────────────
+const floatTexts = [];
+function spawnFloatText(x, y, text, color) {
+  floatTexts.push({ x, y, text, color, alpha: 1, vy: -2, scale: 1.4, life: 0.9 });
+}
+
+function updateFloatTexts(dt) {
+  for (let i = floatTexts.length - 1; i >= 0; i--) {
+    const f = floatTexts[i];
+    f.y += f.vy;
+    f.life -= dt;
+    f.alpha = Math.max(0, f.life / 0.9);
+    f.scale = Math.max(1, f.scale - dt * 3);
+    if (f.life <= 0) floatTexts.splice(i, 1);
+  }
+}
+
+function drawFloatTexts() {
+  for (const f of floatTexts) {
+    ctx.save();
+    ctx.globalAlpha = f.alpha;
+    ctx.fillStyle = f.color;
+    ctx.shadowColor = f.color;
+    ctx.shadowBlur = 12;
+    ctx.font = `bold ${Math.round(22 * f.scale)}px 'Segoe UI', sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(f.text, f.x, f.y);
+    ctx.restore();
+  }
+}
+
+// ── Screen shake ─────────────────────────────────────────────────
+let shakeTime = 0, shakeMag = 0;
+function triggerShake(mag, dur) { shakeMag = mag; shakeTime = dur; }
+function getShakeOffset() {
+  if (shakeTime <= 0) return { x: 0, y: 0 };
+  const decay = shakeTime / 0.2;
+  return {
+    x: (Math.random() * 2 - 1) * shakeMag * decay,
+    y: (Math.random() * 2 - 1) * shakeMag * decay
+  };
+}
+
+// ── Chromatic aberration ─────────────────────────────────────────
+let chromaTime = 0;
+function triggerChroma() { chromaTime = 0.1; }
+
+// ── Edge flash ───────────────────────────────────────────────────
+let edgeFlash = { color: 'transparent', alpha: 0 };
+function triggerEdgeFlash(color) { edgeFlash = { color, alpha: 0.5 }; }
+
+// ── Hit-stop ─────────────────────────────────────────────────────
+let hitStopFrames = 0;
+function triggerHitStop(frames) { hitStopFrames = frames; }
+
+// ── Combo punch overlay ──────────────────────────────────────────
+let comboPunch = { text: '', scale: 1.6, alpha: 0 };
+function triggerComboPunch(n) {
+  comboPunch = { text: `×${n}`, scale: 1.6, alpha: 1 };
+}
+
+// ── Milestone overlay ────────────────────────────────────────────
+let milestoneAlpha = 0, milestoneTimer = 0;
+const MILESTONES = [10, 25, 50, 100];
+let lastMilestone = -1;
+function checkMilestone(score) {
+  for (const m of MILESTONES) {
+    if (score >= m && lastMilestone < m) {
+      lastMilestone = m;
+      milestoneAlpha = 1;
+      milestoneTimer = 0.8;
+    }
+  }
+}
+
+// ── Game state ───────────────────────────────────────────────────
+let state = 'start'; // 'start' | 'playing' | 'gameover'
+let score = 0, combo = 0, sessionBestCombo = 0;
+let gameTime = 0;
+let hue = 0; // background hue cycle
+
+// Deflector
+const DEFL_W = 80, DEFL_H = 14;
+let deflDir = 1; // 1 = tip-right (sends left), -1 = tip-left (sends right)
+let deflAngle = Math.PI / 5; // visual rotation
+let deflTargetAngle = Math.PI / 5;
+let deflFlipping = false;
+let deflFlipTime = 0;
+const FLIP_DUR = 0.08;
+
+// Ring pulse on deflector
+let ringPulse = 0;
+
+// Rocks
+const rocks = [];
+let nextRockTimer = 0;
+
+// Lava
+let lavaY = 0; // distance from bottom; top edge of lava surface
+let lavaBaseRise = 0.15; // px per frame at 60fps
+let lavaColor1 = { h: 0, s: 95, l: 45 };
+let lavaWaveTime = 0;
+let bubbles = [];
+let bubbleTimer = 0;
+
+// Lava engulf on game over
+let engulfAnim = 0; // 0..1
+let engulfing = false;
+
+// Scores rising from vents
+// (handled by floatTexts)
+
+// Ghost challenge line
+let ghostY = 0; // lavaY when challenger died
+
+function getDeflY() { return H * 0.72; }
+function getShaftX() { return W / 2; }
+function getLavaTopY() { return H - lavaY; }
+
+// ── Rock factory ─────────────────────────────────────────────────
+function spawnRock(x_override) {
+  const phase = Math.floor(score / 10);
+  const isGold = score >= 100 && Math.random() < 0.1;
+  const color = isGold ? 'gold' : (Math.random() < 0.5 ? 'red' : 'cyan');
+  const x = x_override !== undefined ? x_override : getShaftX() + (Math.random() - 0.5) * 20;
+
+  // decoy flash
+  let decoyActive = false, decoyTimer = 0;
+  let displayColor = color;
+  if (score >= 46 && !isGold) {
+    if (Math.random() < 0.4) {
+      decoyActive = true;
+      decoyTimer = 0.3;
+      displayColor = color === 'red' ? 'cyan' : 'red';
+    }
+  }
+
+  let speed = 3.5 + Math.min(score * 0.06, 5);
+
+  rocks.push({
+    x, y: -20,
+    color,
+    displayColor,
+    decoyActive,
+    decoyTimer,
+    speed,
+    r: 14,
+    deflected: false,
+    deflVx: 0,
+    deflVy: 0,
+    settled: false,
+    trail: [],
+    isGold
+  });
+}
+
+function getRockInterval() {
+  if (score < 10) return 1.4;
+  if (score < 25) return 1.1;
+  if (score < 46) return 0.9;
+  return 0.7;
+}
+
+// ── Vent cracking system ─────────────────────────────────────────
+const vents = {
+  red: { cracks: 0, cracked: false },
+  cyan: { cracks: 0, cracked: false }
+};
+
+function wrongVent(color) {
+  const v = vents[color];
+  v.cracks++;
+  if (v.cracks >= 3) v.cracked = true;
+}
+
+// ── Input ────────────────────────────────────────────────────────
+function handleInput() {
+  if (state === 'start') {
+    startGame();
+    return;
+  }
+  if (state === 'gameover') {
+    resetGame();
+    return;
+  }
+  if (state === 'playing') {
+    flipDeflector();
+  }
+}
+
+canvas.addEventListener('pointerdown', e => { e.preventDefault(); handleInput(); });
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); handleInput(); }
+});
+
+// ── Deflector flip ───────────────────────────────────────────────
+function flipDeflector() {
+  deflDir *= -1;
+  deflTargetAngle = deflDir === 1 ? Math.PI / 5 : -Math.PI / 5;
+  deflFlipping = true;
+  deflFlipTime = FLIP_DUR;
+  ringPulse = 1;
+  const cx = getShaftX(), cy = getDeflY();
+  spawnParticles(cx, cy, '#ffffff', 12, { speed: 4, life: 0.3, size: 2, gravity: 0 });
+}
+
+// ── Game start / reset ───────────────────────────────────────────
+function startGame() {
+  state = 'playing';
+  score = 0; combo = 0; sessionBestCombo = 0;
+  gameTime = 0; hue = 10;
+  rocks.length = 0;
+  particles.length = 0;
+  floatTexts.length = 0;
+  nextRockTimer = 0.5;
+  lavaY = 0;
+  lavaBaseRise = 0.12;
+  bubbles.length = 0;
+  bubbleTimer = 0;
+  engulfing = false;
+  engulfAnim = 0;
+  deflDir = 1;
+  deflAngle = Math.PI / 5;
+  deflTargetAngle = Math.PI / 5;
+  ringPulse = 0;
+  chromaTime = 0;
+  shakeTime = 0;
+  hitStopFrames = 0;
+  edgeFlash = { color: 'transparent', alpha: 0 };
+  comboPunch = { text: '', scale: 1.6, alpha: 0 };
+  milestoneAlpha = 0; milestoneTimer = 0;
+  lastMilestone = -1;
+  vents.red.cracks = 0; vents.red.cracked = false;
+  vents.cyan.cracks = 0; vents.cyan.cracked = false;
+
+  // Challenge ghost line
+  if (challengeScore > 0) {
+    // approx lava height from score: ~1.5px per rock sorted
+    ghostY = Math.min(challengeScore * 1.5, H * 0.6);
+  } else {
+    ghostY = 0;
+  }
+}
+
+function resetGame() {
+  startGame();
+}
+
+// ── Rock resolution (hit deflector) ──────────────────────────────
+function resolveRock(rock) {
+  rock.deflected = true;
+  // deflDir 1 => tip right => deflects left
+  const goesLeft = (deflDir === 1);
+  const vx = goesLeft ? -(4 + Math.random() * 2) : (4 + Math.random() * 2);
+  const vy = -3 - Math.random() * 2;
+  rock.deflVx = vx;
+  rock.deflVy = vy;
+  rock.targetVent = goesLeft ? 'red' : 'cyan';
+
+  // immediate scoring check
+  const correct =
+    (rock.color === 'red' && goesLeft) ||
+    (rock.color === 'cyan' && !goesLeft) ||
+    rock.isGold;
+
+  if (correct) {
+    score++;
+    combo++;
+    if (combo > sessionBestCombo) sessionBestCombo = combo;
+    if (combo > bestCombo) { bestCombo = combo; LS.set('es_bestcombo', bestCombo); }
+    if (score > bestScore) { bestScore = score; LS.set('es_best', bestScore); }
+
+    const rise = rock.isGold ? -8 : -4;
+    lavaY = Math.max(0, lavaY + rise);
+
+    const ventX = goesLeft ? W * 0.12 : W * 0.88;
+    const ventColor = rock.isGold ? GOLD_COLOR : (goesLeft ? RED_COLOR : CYAN_COLOR);
+    spawnParticles(ventX, H - 60, ventColor, 20, { upward: true, speed: 5, life: 0.7, spread: 2 });
+    const pts = rock.isGold ? score * 3 : score;
+    spawnFloatText(ventX, H - 80, `+${rock.isGold ? pts : 1}${rock.isGold ? '★' : ''}`, ventColor);
+    triggerEdgeFlash(ventColor);
+
+    if (combo >= 5) triggerComboPunch(combo);
+
+    checkMilestone(score);
+    hue = (hue + 2) % 360;
+  } else {
+    // wrong sort
+    const surgeAmt = (vents[rock.targetVent]?.cracked ? 30 : 14);
+    lavaY += surgeAmt;
+    combo = 0;
+    wrongVent(rock.targetVent);
+    triggerShake(6, 0.2);
+    triggerChroma();
+    triggerHitStop(3);
+  }
+
+  lavaBaseRise = 0.12 + Math.min(score * 0.008, 0.4);
+}
+
+// ── Bubble spawner ───────────────────────────────────────────────
+function spawnBubble() {
+  const lavaTop = getLavaTopY();
+  bubbles.push({
+    x: W * 0.05 + Math.random() * W * 0.9,
+    y: lavaTop,
+    r: 3 + Math.random() * 5,
+    life: 0.4 + Math.random() * 0.3,
+    maxLife: 0.5
+  });
+}
+
+// ── Draw lava ────────────────────────────────────────────────────
+function drawLava() {
+  const lavaTop = getLavaTopY();
+  const nearDefl = (lavaTop - getDeflY()) < 100;
+
+  // Gradient body
+  const grad = ctx.createLinearGradient(0, lavaTop, 0, H);
+  const lh = 10 + (score % 30); // hue shift with score
+  grad.addColorStop(0, `hsl(${lh},95%,${nearDefl ? 65 : 50}%)`);
+  grad.addColorStop(0.3, `hsl(${lh + 10},90%,40%)`);
+  grad.addColorStop(1, `hsl(${lh + 20},80%,20%)`);
+
+  ctx.save();
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(0, lavaTop);
+
+  // Sine wave surface
+  const A1 = 4, F1 = 0.025, S1 = lavaWaveTime * 1.2;
+  const A2 = 2.5, F2 = 0.04, S2 = lavaWaveTime * 2.1;
+  const A3 = 1.5, F3 = 0.07, S3 = lavaWaveTime * 3.3;
+  for (let x = 0; x <= W; x += 2) {
+    const y = lavaTop
+      + Math.sin(x * F1 + S1) * A1
+      + Math.sin(x * F2 + S2) * A2
+      + Math.sin(x * F3 + S3) * A3;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(W, H);
+  ctx.lineTo(0, H);
+  ctx.closePath();
+  ctx.fill();
+
+  // Glow on surface
+  if (nearDefl) {
+    ctx.globalAlpha = 0.3;
+    ctx.fillStyle = `hsl(${lh},100%,70%)`;
+    ctx.beginPath();
+    ctx.moveTo(0, lavaTop - 10);
+    for (let x = 0; x <= W; x += 2) {
+      const y = lavaTop - 10
+        + Math.sin(x * F1 + S1) * A1
+        + Math.sin(x * F2 + S2) * A2;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(W, lavaTop + 5);
+    ctx.lineTo(0, lavaTop + 5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.restore();
+
+  // Bubbles
+  for (const b of bubbles) {
+    const t = b.life / b.maxLife;
+    ctx.save();
+    ctx.globalAlpha = t * 0.7;
+    ctx.strokeStyle = `hsl(${lh + 15},90%,75%)`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y - (1 - t) * 10, b.r * (1 - t * 0.5), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// ── Draw deflector ───────────────────────────────────────────────
+function drawDeflector() {
+  const cx = getShaftX();
+  const cy = getDeflY();
+  const ang = deflAngle;
+
+  // Ring pulse
+  if (ringPulse > 0) {
+    ctx.save();
+    ctx.globalAlpha = ringPulse * 0.6;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, (1 - ringPulse) * 40 + 10, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(ang);
+
+  // Glow edge on combo 5+
+  if (combo >= 5) {
+    ctx.shadowColor = '#ff6600';
+    ctx.shadowBlur = 18;
+  }
+
+  // Plate body
+  const grad = ctx.createLinearGradient(-DEFL_W / 2, 0, DEFL_W / 2, 0);
+  grad.addColorStop(0, combo >= 5 ? '#ff8c00' : '#c8752a');
+  grad.addColorStop(0.5, combo >= 5 ? '#ffcc55' : '#e8a060');
+  grad.addColorStop(1, combo >= 5 ? '#ff8c00' : '#c8752a');
+  ctx.fillStyle = grad;
+
+  ctx.beginPath();
+  ctx.moveTo(-DEFL_W / 2, -DEFL_H / 2);
+  ctx.lineTo(DEFL_W / 2, -DEFL_H / 2);
+  ctx.lineTo(DEFL_W / 2 - 8, DEFL_H / 2);
+  ctx.lineTo(-DEFL_W / 2 + 8, DEFL_H / 2);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = combo >= 5 ? '#fff0a0' : '#ffe0a0';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ── Draw rock ────────────────────────────────────────────────────
+function getRockFillColor(rock) {
+  if (rock.isGold) return GOLD_COLOR;
+  if (rock.displayColor === 'red') return RED_COLOR;
+  return CYAN_COLOR;
+}
+
+function drawRock(rock) {
+  const col = getRockFillColor(rock);
+
+  // Ember trail
+  rock.trail.push({ x: rock.x, y: rock.y, alpha: 0.6 });
+  if (rock.trail.length > 8) rock.trail.shift();
+  for (let i = 0; i < rock.trail.length; i++) {
+    const t = rock.trail[i];
+    ctx.save();
+    ctx.globalAlpha = t.alpha * (i / rock.trail.length) * 0.5;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, rock.r * (i / rock.trail.length) * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    t.alpha *= 0.85;
+  }
+
+  // Glow
+  ctx.save();
+  ctx.globalAlpha = 0.3;
+  ctx.fillStyle = col;
+  ctx.shadowColor = col;
+  ctx.shadowBlur = 20;
+  ctx.beginPath();
+  ctx.arc(rock.x, rock.y, rock.r * 1.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Rock body
+  ctx.save();
+  ctx.fillStyle = col;
+  ctx.shadowColor = col;
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.arc(rock.x, rock.y, rock.r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Highlight
+  ctx.globalAlpha = 0.4;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(rock.x - rock.r * 0.3, rock.y - rock.r * 0.3, rock.r * 0.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// ── Draw vents ───────────────────────────────────────────────────
+function drawVents() {
+  const ventY = H - 40;
+  const ventW = 60, ventH = 55;
+
+  // Left vent (RED)
+  const lx = W * 0.08;
+  drawVent(lx, ventY, ventW, ventH, RED_COLOR, vents.red.cracked);
+
+  // Right vent (CYAN)
+  const rx = W * 0.92;
+  drawVent(rx, ventY, ventW, ventH, CYAN_COLOR, vents.cyan.cracked);
+}
+
+function drawVent(cx, cy, w, h, color, cracked) {
+  const lavaTop = getLavaTopY();
+  if (cy > lavaTop) return; // submerged
+
+  ctx.save();
+  // Vent glow
+  ctx.shadowColor = color;
+  ctx.shadowBlur = cracked ? 5 : 14;
+
+  const grad = ctx.createLinearGradient(cx - w / 2, cy, cx + w / 2, cy);
+  grad.addColorStop(0, cracked ? '#444' : color + '88');
+  grad.addColorStop(0.5, cracked ? '#666' : color);
+  grad.addColorStop(1, cracked ? '#444' : color + '88');
+
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = cracked ? '#888' : color;
+  ctx.lineWidth = cracked ? 1 : 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - w / 2, cy);
+  ctx.lineTo(cx + w / 2, cy);
+  ctx.lineTo(cx + w / 2 - 8, cy - h);
+  ctx.lineTo(cx - w / 2 + 8, cy - h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Crack lines
+  if (cracked) {
+    ctx.strokeStyle = '#ff4400';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5, cy - h * 0.2);
+    ctx.lineTo(cx + 3, cy - h * 0.6);
+    ctx.lineTo(cx - 2, cy - h * 0.9);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ── Draw shaft ───────────────────────────────────────────────────
+function drawShaft() {
+  const cx = getShaftX();
+  const shaftW = 50;
+
+  ctx.save();
+  // Shaft walls
+  const grad = ctx.createLinearGradient(cx - shaftW, 0, cx + shaftW, 0);
+  grad.addColorStop(0, 'rgba(60,20,0,0.9)');
+  grad.addColorStop(0.3, 'rgba(20,5,0,0.4)');
+  grad.addColorStop(0.7, 'rgba(20,5,0,0.4)');
+  grad.addColorStop(1, 'rgba(60,20,0,0.9)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(cx - shaftW, 0, shaftW * 2, H);
+
+  // Left wall line
+  ctx.strokeStyle = 'rgba(200,100,0,0.3)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - shaftW, 0);
+  ctx.lineTo(cx - shaftW, H);
+  ctx.stroke();
+
+  // Right wall line
+  ctx.beginPath();
+  ctx.moveTo(cx + shaftW, 0);
+  ctx.lineTo(cx + shaftW, H);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ── Draw speed lines (combo 5+) ──────────────────────────────────
+function drawSpeedLines() {
+  if (combo < 5) return;
+  const intensity = Math.min((combo - 5) / 10, 1);
+  ctx.save();
+  ctx.globalAlpha = intensity * 0.15;
+  ctx.strokeStyle = '#ff8800';
+  ctx.lineWidth = 1;
+  const count = 12;
+  for (let i = 0; i < count; i++) {
+    const x = (i / count) * W;
+    const len = 40 + Math.random() * 80;
+    const y = Math.random() * H;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x, y + len);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ── Draw combo punch ─────────────────────────────────────────────
+function drawComboPunch() {
+  if (comboPunch.alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = comboPunch.alpha;
+  ctx.fillStyle = '#ffcc00';
+  ctx.shadowColor = '#ff6600';
+  ctx.shadowBlur = 20;
+  ctx.font = `bold ${Math.round(36 * comboPunch.scale)}px 'Segoe UI', sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(comboPunch.text, getShaftX(), getDeflY() - 60);
+  ctx.restore();
+}
+
+// ── Draw milestone overlay ───────────────────────────────────────
+function drawMilestone() {
+  if (milestoneAlpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = milestoneAlpha * 0.85;
+  ctx.fillStyle = '#ff8800';
+  ctx.font = `bold 20px 'Segoe UI', sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = '#ffaa00';
+  ctx.shadowBlur = 16;
+  ctx.fillText('🔥 PERSONAL BEST ZONE', W / 2, H * 0.35);
+  ctx.restore();
+}
+
+// ── Draw edge flash ──────────────────────────────────────────────
+function drawEdgeFlash() {
+  if (edgeFlash.alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = edgeFlash.alpha;
+  const border = 30;
+  const g = ctx.createLinearGradient(0, 0, border, 0);
+  g.addColorStop(0, edgeFlash.color);
+  g.addColorStop(1, 'transparent');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, border, H);
+  const g2 = ctx.createLinearGradient(W, 0, W - border, 0);
+  g2.addColorStop(0, edgeFlash.color);
+  g2.addColorStop(1, 'transparent');
+  ctx.fillStyle = g2;
+  ctx.fillRect(W - border, 0, border, H);
+  ctx.restore();
+}
+
+// ── Draw chromatic aberration ────────────────────────────────────
+function drawChroma() {
+  if (chromaTime <= 0) return;
+  const off = 4;
+  ctx.save();
+  ctx.globalAlpha = chromaTime * 4;
+  ctx.globalCompositeOperation = 'screen';
+  ctx.fillStyle = 'rgba(255,0,0,0.2)';
+  ctx.fillRect(-off, 0, W, H);
+  ctx.fillStyle = 'rgba(0,0,255,0.2)';
+  ctx.fillRect(off, 0, W, H);
+  ctx.restore();
+}
+
+// ── Draw ghost challenge line ────────────────────────────────────
+function drawGhostLine() {
+  if (!challengeScore || ghostY <= 0) return;
+  const y = H - ghostY;
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath();
+  ctx.moveTo(0, y);
+  ctx.lineTo(W, y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.font = '11px sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'right';
+  ctx.fillText(`Beat: ${challengeScore}`, W - 8, y - 4);
+  ctx.restore();
+}
+
+// ── Draw HUD ─────────────────────────────────────────────────────
+function drawHUD() {
+  // Score
+  ctx.save();
+  ctx.fillStyle = '#fff';
+  ctx.shadowColor = '#ff6600';
+  ctx.shadowBlur = 8;
+  ctx.font = `bold 32px 'Segoe UI', sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.fillText(score, W / 2, 48);
+
+  // Combo
+  if (combo >= 2) {
+    ctx.font = `bold 16px 'Segoe UI', sans-serif`;
+    ctx.fillStyle = combo >= 5 ? '#ffcc00' : '#ffaa66';
+    ctx.shadowColor = combo >= 5 ? '#ff6600' : '#ff9900';
+    ctx.fillText(`×${combo} streak`, W / 2, 72);
+  }
+
+  // Best score
+  ctx.font = `12px 'Segoe UI', sans-serif`;
+  ctx.fillStyle = 'rgba(255,200,100,0.5)';
+  ctx.shadowBlur = 0;
+  ctx.textAlign = 'right';
+  ctx.fillText(`Best: ${bestScore}`, W - 10, 20);
+
+  // Vent label cracked
+  if (vents.red.cracked) {
+    ctx.fillStyle = '#ff4444';
+    ctx.font = '10px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('⚠ cracked', 6, H - 100);
+  }
+  if (vents.cyan.cracked) {
+    ctx.fillStyle = '#44ffff';
+    ctx.font = '10px sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('cracked ⚠', W - 6, H - 100);
+  }
+
+  ctx.restore();
+}
+
+// ── Draw start screen ─────────────────────────────────────────────
+function drawStartScreen() {
+  // Background
+  const bg = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, H * 0.7);
+  bg.addColorStop(0, '#2a0d00');
+  bg.addColorStop(1, '#0d0500');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Lava teaser at bottom
+  lavaWaveTime += 0.016;
+  drawLavaSimple(H * 0.75);
+
+  ctx.save();
+  // Title glow
+  ctx.shadowColor = '#ff4400';
+  ctx.shadowBlur = 30;
+  ctx.fillStyle = '#ff6600';
+  ctx.font = `bold 52px 'Segoe UI', sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.fillText('EMBER', W / 2, H * 0.28);
+  ctx.fillStyle = '#ffcc44';
+  ctx.shadowColor = '#ffaa00';
+  ctx.fillText('SPLIT', W / 2, H * 0.36);
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(255,200,120,0.8)';
+  ctx.font = `16px 'Segoe UI', sans-serif`;
+  ctx.fillText('Sort the rocks before the lava rises', W / 2, H * 0.46);
+
+  // Pulsing tap prompt
+  const pulse = 0.7 + 0.3 * Math.sin(Date.now() / 400);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `bold 18px 'Segoe UI', sans-serif`;
+  ctx.fillText('TAP TO START', W / 2, H * 0.58);
+  ctx.globalAlpha = 1;
+
+  if (bestScore > 0 || bestCombo > 0) {
+    ctx.fillStyle = 'rgba(255,180,80,0.6)';
+    ctx.font = `13px 'Segoe UI', sans-serif`;
+    ctx.fillText(`Best: ${bestScore} rocks  |  Best streak: ×${bestCombo}`, W / 2, H * 0.65);
+  }
+
+  if (challengeScore > 0) {
+    ctx.fillStyle = '#aaffff';
+    ctx.font = `13px 'Segoe UI', sans-serif`;
+    ctx.fillText(`Challenge: beat ${challengeScore} rocks`, W / 2, H * 0.70);
+  }
+
+  // Mini instruction
+  ctx.fillStyle = 'rgba(200,120,60,0.5)';
+  ctx.font = `11px 'Segoe UI', sans-serif`;
+  ctx.fillText('RED rock → RED vent  |  CYAN rock → CYAN vent', W / 2, H * 0.76);
+
+  ctx.restore();
+}
+
+function drawLavaSimple(topY) {
+  const grad = ctx.createLinearGradient(0, topY, 0, H);
+  grad.addColorStop(0, 'hsl(10,90%,45%)');
+  grad.addColorStop(1, 'hsl(20,80%,20%)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(0, topY);
+  for (let x = 0; x <= W; x += 3) {
+    const y = topY + Math.sin(x * 0.03 + lavaWaveTime * 1.5) * 5 + Math.sin(x * 0.06 + lavaWaveTime * 2.5) * 2;
+    ctx.lineTo(x, y);
+  }
+  ctx.lineTo(W, H);
+  ctx.lineTo(0, H);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// ── Draw game over screen ─────────────────────────────────────────
+let goCardY = 0;
+function drawGameOverScreen() {
+  // Background
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Lava cover
+  drawLavaSimple(H * 0.55 + engulfAnim * H * 0.3);
+
+  // Card
+  const cardW = W * 0.78, cardH = 260;
+  const cardX = (W - cardW) / 2;
+  const cardY = H * 0.12 + goCardY;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(15,5,0,0.92)';
+  ctx.strokeStyle = '#ff6600';
+  ctx.lineWidth = 2;
+  ctx.shadowColor = '#ff4400';
+  ctx.shadowBlur = 20;
+  ctx.beginPath();
+  ctx.roundRect(cardX, cardY, cardW, cardH, 12);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  // Score
+  ctx.fillStyle = '#ff6600';
+  ctx.shadowColor = '#ff4400';
+  ctx.shadowBlur = 14;
+  ctx.font = `bold 58px 'Segoe UI', sans-serif`;
+  ctx.fillText(score, W / 2, cardY + 70);
+
+  // New best flash
+  if (score >= bestScore && score > 0) {
+    const flash = 0.6 + 0.4 * Math.sin(Date.now() / 200);
+    ctx.globalAlpha = flash;
+    ctx.fillStyle = '#ffdd00';
+    ctx.shadowColor = '#ffaa00';
+    ctx.font = `bold 15px 'Segoe UI', sans-serif`;
+    ctx.fillText('🔥 NEW BEST!', W / 2, cardY + 95);
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(255,180,100,0.7)';
+  ctx.font = `13px 'Segoe UI', sans-serif`;
+  ctx.fillText(`Best: ${bestScore} rocks`, W / 2, cardY + 118);
+  ctx.fillText(`Best streak: ×${bestCombo}`, W / 2, cardY + 138);
+
+  // Share button
+  const btnW = 130, btnH = 36;
+  const btnX = W / 2 - btnW / 2, btnY = cardY + 155;
+  ctx.fillStyle = '#ff6600';
+  ctx.shadowColor = '#ff4400';
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.roundRect(btnX, btnY, btnW, btnH, 8);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#fff';
+  ctx.font = `bold 14px 'Segoe UI', sans-serif`;
+  ctx.fillText('SHARE', W / 2, btnY + 23);
+
+  // Store share button region
+  shareBtn = { x: btnX, y: btnY, w: btnW, h: btnH };
+
+  // TAP TO RETRY
+  const retryPulse = 0.7 + 0.3 * Math.sin(Date.now() / 500);
+  ctx.globalAlpha = retryPulse;
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowBlur = 0;
+  ctx.font = `bold 16px 'Segoe UI', sans-serif`;
+  ctx.fillText('TAP ANYWHERE TO RETRY', W / 2, cardY + cardH - 18);
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+let shareBtn = null;
+canvas.addEventListener('pointerdown', e => {
+  if (state !== 'gameover' || !shareBtn) return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = W / rect.width;
+  const scaleY = H / rect.height;
+  const mx = (e.clientX - rect.left) * scaleX;
+  const my = (e.clientY - rect.top) * scaleY;
+  if (mx > shareBtn.x && mx < shareBtn.x + shareBtn.w && my > shareBtn.y && my < shareBtn.y + shareBtn.h) {
+    doShare();
+    e.stopPropagation();
+  }
+});
+
+function doShare() {
+  const shareText = `I sorted ${score} rocks in Ember Split before the lava won. Can you beat it?`;
+  const shareUrl = `${location.origin}${location.pathname}?challenge=${score}`;
+  if (navigator.share) {
+    navigator.share({ title: 'Ember Split', text: shareText, url: shareUrl })
+      .catch(() => {
+        navigator.clipboard.writeText(`${shareText} ${shareUrl}`).catch(() => {});
+      });
+  } else {
+    navigator.clipboard.writeText(`${shareText} ${shareUrl}`).catch(() => {});
+  }
+}
+
+// ── Main game update ─────────────────────────────────────────────
+let lastTime = 0;
+function update(ts) {
+  const dt = Math.min((ts - lastTime) / 1000, 0.05);
+  lastTime = ts;
+
+  if (state === 'playing') {
+    if (hitStopFrames > 0) { hitStopFrames--; }
+    else {
+      gameTime += dt;
+      lavaWaveTime += dt;
+
+      // Deflector flip animation
+      if (deflFlipping) {
+        deflFlipTime -= dt;
+        const t = 1 - Math.max(deflFlipTime / FLIP_DUR, 0);
+        const easeT = 1 - Math.pow(1 - t, 3);
+        deflAngle = deflAngle + (deflTargetAngle - deflAngle) * easeT;
+        if (deflFlipTime <= 0) {
+          deflAngle = deflTargetAngle;
+          deflFlipping = false;
+        }
+      }
+
+      // Ring pulse decay
+      if (ringPulse > 0) ringPulse = Math.max(0, ringPulse - dt * 5);
+
+      // Combo punch decay
+      if (comboPunch.alpha > 0) {
+        comboPunch.scale = Math.max(1, comboPunch.scale - dt * 8);
+        comboPunch.alpha = Math.max(0, comboPunch.alpha - dt * 3);
+      }
+
+      // Edge flash decay
+      if (edgeFlash.alpha > 0) edgeFlash.alpha = Math.max(0, edgeFlash.alpha - dt * 5);
+
+      // Chroma decay
+      if (chromaTime > 0) chromaTime = Math.max(0, chromaTime - dt);
+
+      // Shake decay
+      if (shakeTime > 0) shakeTime = Math.max(0, shakeTime - dt);
+
+      // Milestone decay
+      if (milestoneTimer > 0) {
+        milestoneTimer -= dt;
+        milestoneAlpha = Math.max(0, milestoneTimer / 0.8);
+      }
+
+      // Lava creep
+      lavaY += lavaBaseRise;
+
+      // Bubble spawn
+      const lavaTop = getLavaTopY();
+      const nearDefl = (lavaTop - getDeflY()) < 100;
+      bubbleTimer -= dt;
+      const bubbleRate = nearDefl ? 0.18 : 0.35;
+      if (bubbleTimer <= 0) {
+        spawnBubble();
+        bubbleTimer = bubbleRate + Math.random() * 0.2;
+      }
+      for (let i = bubbles.length - 1; i >= 0; i--) {
+        bubbles[i].life -= dt;
+        if (bubbles[i].life <= 0) bubbles.splice(i, 1);
+      }
+
+      // Rock spawn
+      nextRockTimer -= dt;
+      if (nextRockTimer <= 0) {
+        spawnRock();
+        nextRockTimer = getRockInterval();
+        // Dual rocks at score 26+
+        if (score >= 26 && Math.random() < 0.4) {
+          setTimeout(() => { if (state === 'playing') spawnRock(); }, 300);
+        }
+      }
+
+      // Update rocks
+      const deflY = getDeflY();
+      const cx = getShaftX();
+      for (let i = rocks.length - 1; i >= 0; i--) {
+        const rock = rocks[i];
+
+        // Decoy timer
+        if (rock.decoyActive && rock.decoyTimer > 0) {
+          rock.decoyTimer -= dt;
+          if (rock.decoyTimer <= 0) {
+            rock.decoyActive = false;
+            rock.displayColor = rock.color;
+          }
+        }
+
+        if (!rock.deflected) {
+          rock.y += rock.speed;
+          // Hit deflector
+          if (rock.y + rock.r >= deflY - DEFL_H / 2 && rock.y - rock.r < deflY + DEFL_H / 2
+              && rock.x > cx - DEFL_W / 2 - 5 && rock.x < cx + DEFL_W / 2 + 5
+              && !rock.deflected) {
+            resolveRock(rock);
+          }
+          // Fell through (missed deflector entirely)
+          if (rock.y > deflY + 40) {
+            // Treat as wrong sort
+            lavaY += 18;
+            combo = 0;
+            triggerShake(5, 0.15);
+            triggerChroma();
+            rocks.splice(i, 1);
+            continue;
+          }
+        } else {
+          rock.x += rock.deflVx;
+          rock.y += rock.deflVy;
+          rock.deflVy += 0.3;
+          if (rock.y > H + 30 || rock.x < -30 || rock.x > W + 30) {
+            rocks.splice(i, 1);
+          }
+        }
+      }
+
+      // Update particles & float texts
+      updateParticles(dt);
+      updateFloatTexts(dt);
+
+      // Game over check
+      if (lavaY > H - deflY + 20) {
+        triggerGameOver();
+      }
+    }
+  } else if (state === 'gameover') {
+    lavaWaveTime += dt;
+    if (engulfing) engulfAnim = Math.min(1, engulfAnim + dt * 1.5);
+    goCardY = Math.max(0, goCardY - dt * 200 * (goCardY > 0 ? 1 : 0));
+  } else if (state === 'start') {
+    // nothing extra
+  }
+}
+
+function triggerGameOver() {
+  state = 'gameover';
+  engulfing = true;
+  engulfAnim = 0;
+  goCardY = 80; // animate upward
+  triggerShake(8, 0.4);
+  if (score > bestScore) { bestScore = score; LS.set('es_best', bestScore); }
+  if (sessionBestCombo > bestCombo) { bestCombo = sessionBestCombo; LS.set('es_bestcombo', bestCombo); }
+}
+
+// ── Background ───────────────────────────────────────────────────
+function drawBackground() {
+  const nearDefl = (getLavaTopY() - getDeflY()) < 100;
+  const darkH = nearDefl ? 4 : (combo >= 5 ? 28 : 12);
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, `hsl(${darkH}, 70%, 6%)`);
+  bg.addColorStop(0.6, `hsl(${darkH + 5}, 60%, 5%)`);
+  bg.addColorStop(1, `hsl(${darkH + 10}, 55%, 4%)`);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+}
+
+// ── Render ───────────────────────────────────────────────────────
+function render() {
+  ctx.clearRect(0, 0, W, H);
+
+  const shake = shakeTime > 0 ? getShakeOffset() : { x: 0, y: 0 };
+  ctx.save();
+  ctx.translate(shake.x, shake.y);
+
+  if (state === 'start') {
+    drawStartScreen();
+  } else if (state === 'playing') {
+    drawBackground();
+    drawSpeedLines();
+    drawShaft();
+    drawLava();
+    drawGhostLine();
+    drawVents();
+    for (const rock of rocks) drawRock(rock);
+    drawDeflector();
+    drawParticles();
+    drawFloatTexts();
+    drawHUD();
+    drawEdgeFlash();
+    drawComboPunch();
+    drawMilestone();
+    drawChroma();
+  } else if (state === 'gameover') {
+    drawBackground();
+    drawShaft();
+    drawParticles();
+    drawGameOverScreen();
+    drawEdgeFlash();
+    drawChroma();
+  }
+
+  ctx.restore();
+}
+
+// ── Game loop ────────────────────────────────────────────────────
+function loop(ts) {
+  update(ts);
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(ts => { lastTime = ts; requestAnimationFrame(loop); });
+</script>
+</body>
+</html>
